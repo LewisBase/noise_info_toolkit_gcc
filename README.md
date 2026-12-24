@@ -1,6 +1,17 @@
 # noise_info_toolkit_gcc
 
-C++ 实现的轻量级噪声信息计算工具包（**v3.3.4** — C 计权高频偏差修复，仅 48 kHz；基于 LAF/LAS 的多维度事件检测 + 指数时间计权，IEC 61672-1 Class 1 实验级精度），从 Python 项目 [noise_info_toolkit](https://github.com/LewisBase/noise_info_toolkit) 移植而来。
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+C++17 噪声计算库，面向 **48 kHz** 连续输入，与 [Python 应用](https://github.com/LewisBase/noise_info_toolkit) 配套。
+
+## v4.0.0 候选版
+
+[改动和迁移](RELEASE_NOTES.md) · [维护和发布](RELEASING.md)
+
+- 每条流使用独立的 NoiseProcessor。连续块之间保留频带、A/C 和时间计权状态。切换录音或中断后重新开始时调用 reset()。输入样本以 Pa 表示。
+- LAF、LAS、LCF、LCS 是窗口结束时的读数。LAFmax、LASmax、LCSmax 是各自整条计权曲线在窗口内的最大值。聚合使用各块实际时长。
+- 先检查 supported()。不支持的采样率、长度错误或非有限输入返回 n_samples 为 0，聚合会跳过这些块。
+- CMake 安装的 noise_version.hpp 提供 noise_toolkit::version()。频响和稳定性测试属于软件验证，仪器等级仍需整机检定。
 
 ## 设计目标
 
@@ -12,7 +23,7 @@ C++ 实现的轻量级噪声信息计算工具包（**v3.3.4** — C 计权高�
 
 ### 接口一：逐段调用 — `process_segment(buffer_start, buffer_end, duration_s)`
 
-传入音频缓冲区指针（float）和时长（秒），返回该段所有 **82 个指标**：
+传入音频缓冲区指针（float）和时长（秒），返回该段的声级、剂量、频带和统计指标：
 
 ```cpp
 #include "noise_processor.hpp"
@@ -255,7 +266,7 @@ A/C 加权滤波器的频率响应精度按照 **IEC 61672-1** 国际标准分�
 
 > ⚠️ **重要**：两种等级使用的是**同一条 A/C 加权曲线**（1 kHz = 0 dB、100 Hz = -19.1 dB、10 kHz = -2.5 dB），区别仅在于测量设备对理想曲线的**复现精度**。
 
-**本项目当前滤波系数（v3.3.4，仅 48 kHz）**：
+**本项目滤波系数（沿用 v3.3.4，仅 48 kHz）**：
 
 | 计权 | 设计方法 | 最大频响误差 | 等级 | biquad 段数 |
 |------|----------|-------------|------|-------------|
@@ -398,7 +409,7 @@ noise_info_toolkit_gcc/
 
 ## 许可证
 
-待定 / 请参考原 Python 项目许可证
+Copyright 2026 LewisBase。项目代码采用 [Apache License 2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。随包分发的第三方组件遵循各自的许可证。
 
 ## 变更记录
 

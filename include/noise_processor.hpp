@@ -9,11 +9,11 @@
  * Interface 1 (per-segment): process_segment(buffer_start, buffer_end, duration_s)
  *   - Call with raw PCM buffer pointers and desired processing duration
  *   - Default duration_s = 0.01f (10 ms)
- *   - Returns SecondMetrics (81 indicators)
+ *   - Returns SecondMetrics
  *
  * Interface 2 (aggregation): aggregate_metrics(metrics, count, unit_duration_s)
- *   - Call with array of SecondMetrics and unit duration
- *   - Default unit_duration_s = 1.0f (1 second per metric)
+ *   - Call with an array of valid SecondMetrics
+ *   - Weights are supplied by each block’s duration_s
  *   - Returns MinuteMetrics (aggregated indicators)
  */
 
@@ -58,10 +58,11 @@ public:
      * @param buffer_start Pointer to start of PCM buffer (float samples)
      * @param buffer_end Pointer to end of PCM buffer
      * @param duration_s Duration of audio segment in seconds (default 0.01f = 10ms)
-     * @return SecondMetrics containing all 81 indicators
+     * @return SecondMetrics containing sound levels, dose and band statistics
      *
      * @note buffer must contain exactly sample_rate_ * duration_s samples
-     *       If buffer length doesn't match, returns default/zero metrics
+     *       Unsupported sample rate, invalid length or non-finite input returns n_samples == 0.
+     *       Use one instance per stream. Call reset() before an unrelated recording.
      */
     SecondMetrics process_segment(const float* buffer_start,
                                    const float* buffer_end,
@@ -76,10 +77,10 @@ public:
      *
      * @param metrics Pointer to array of SecondMetrics
      * @param count Number of metrics to aggregate
-     * @param unit_duration_s Duration each SecondMetrics represents (default 1.0f)
+     * @param unit_duration_s Retained for compatibility. Uses each valid block’s duration_s.
      * @return MinuteMetrics containing aggregated indicators
      *
-     * @note Total time covered = unit_duration_s * count
+     * @note Total time covered is the sum of valid durations. n_samples == 0 is ignored.
      *       Example: unit_duration_s=0.01f, count=6000 -> 60 seconds total
      */
     MinuteMetrics aggregate_metrics(const SecondMetrics* metrics,
@@ -99,6 +100,9 @@ public:
     //==========================================================================
     // Utility
     //==========================================================================
+
+    /** Only 48 kHz has validated weighting and band coefficients. */
+    bool supported() const noexcept { return sample_rate_ == 48000; }
 
     /** @brief Get configured sample rate */
     int sample_rate() const { return sample_rate_; }

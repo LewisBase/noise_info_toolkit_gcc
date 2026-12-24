@@ -14,7 +14,7 @@
  *
  *   1. Pure-tone at 1 kHz: LAeq should equal the input amplitude (0 dB gain)
  *   2. Pure-tone at 100 Hz: LAeq should be attenuated by ~19.1 dB (A-weighting)
- *   3. 7 sample rates must all give the same LAeq for the same input
+ *   3. Split and whole blocks at 48 kHz must agree
  *   4. C-weighting at 1 kHz: should equal input amplitude (flat response)
  *
  * Usage:
@@ -63,21 +63,21 @@ float expected_rms_db(float amplitude) {
 void test_a_weighting_1khz_is_zero_db() {
     std::cout << "Test 1: A-weighting 1kHz = 0 dB (bug fix guarantee)... ";
 
-    for (int fs : {8000, 16000, 22050, 32000, 44100, 48000, 96000}) {
+    for (int fs : {48000}) {
         NoiseProcessor proc(fs);
         auto data = generate_sine(TEST_FREQ_HZ, TEST_AMPLITUDE, fs, TEST_DURATION_S);
         auto m = proc.process_segment(data.data(), data.data() + data.size(), TEST_DURATION_S);
 
         float expected = expected_rms_db(TEST_AMPLITUDE);  // A-weighting @ 1kHz = 0dB
         float err = std::abs(m.LAeq - expected);
-        if (err > TOLERANCE_DB) {
+        if (!std::isfinite(err) || err > TOLERANCE_DB) {
             std::cerr << "\n  ✗ FAIL: fs=" << fs
                       << " Hz, LAeq=" << m.LAeq << " dB, expected=" << expected
                       << " dB, err=" << err << " dB\n";
             assert(false);
         }
     }
-    std::cout << "PASSED (all 7 sample rates, ±0.5 dB)\n";
+    std::cout << "PASSED (48 kHz, ±0.5 dB)\n";
 }
 
 //==============================================================================
@@ -87,56 +87,39 @@ void test_a_weighting_100hz_attenuation() {
     std::cout << "Test 2: A-weighting 100 Hz = -19.1 dB attenuation... ";
 
     const float freq = 100.0f;
-    for (int fs : {8000, 16000, 22050, 32000, 44100, 48000, 96000}) {
+    for (int fs : {48000}) {
         NoiseProcessor proc(fs);
         auto data = generate_sine(freq, TEST_AMPLITUDE, fs, TEST_DURATION_S);
         auto m = proc.process_segment(data.data(), data.data() + data.size(), TEST_DURATION_S);
 
         float expected = expected_rms_db(TEST_AMPLITUDE) - 19.1f;  // 100 Hz A-weighting: -19.1 dB per IEC 61672-1
         float err = std::abs(m.LAeq - expected);
-        if (err > TOLERANCE_DB) {
+        if (!std::isfinite(err) || err > TOLERANCE_DB) {
             std::cerr << "\n  ✗ FAIL: fs=" << fs
                       << " Hz, LAeq=" << m.LAeq << " dB, expected=" << expected
                       << " dB, err=" << err << " dB\n";
             assert(false);
         }
     }
-    std::cout << "PASSED (all 7 sample rates, ±0.5 dB)\n";
+    std::cout << "PASSED (48 kHz, ±0.5 dB)\n";
 }
 
 //==============================================================================
-// Test 3: Same input → same LAeq across all 7 sample rates (consistency)
-//==============================================================================
-void test_laeq_consistency_across_sample_rates() {
-    std::cout << "Test 3: LAeq consistency across 7 sample rates... ";
-
-    const float freq = 1000.0f;  // Use 1 kHz (no bilinear warping concerns)
-    float first_laeq = 0.0f;
-    bool first = true;
-
-    for (int fs : {8000, 16000, 22050, 32000, 44100, 48000, 96000}) {
-        NoiseProcessor proc(fs);
-        auto data = generate_sine(freq, TEST_AMPLITUDE, fs, TEST_DURATION_S);
-        auto m = proc.process_segment(data.data(), data.data() + data.size(), TEST_DURATION_S);
-
-        if (first) {
-            first_laeq = m.LAeq;
-            first = false;
-        } else {
-            float err = std::abs(m.LAeq - first_laeq);
-            if (err > TOLERANCE_DB) {
-                std::cerr << "\n  ✗ FAIL: fs=" << fs
-                          << " Hz, LAeq=" << m.LAeq
-                          << " dB, baseline (8k)=" << first_laeq
-                          << " dB, diff=" << err << " dB\n";
-                assert(false);
-            }
-        }
+// Test 3: split and whole measurements agree at the supported rate.
+void test_block_invariance() {
+    const auto data = generate_sine(100.0f, TEST_AMPLITUDE, 48000, 1.0f);
+    NoiseProcessor a, b;
+    const auto whole = a.process_segment(data.data(), data.data()+data.size(), 1.0f);
+    std::array<SecondMetrics, 100> parts;
+    for (int i=0; i<100; ++i) {
+        auto start = data.data()+480*i;
+        parts[i]=b.process_segment(start,start+480,0.01f);
     }
-    std::cout << "PASSED (max spread < " << TOLERANCE_DB << " dB)\n";
+    auto split=b.aggregate_metrics(parts,0.01f);
+    assert(std::abs(whole.LAeq-split.LAeq)<0.01f);
+    assert(std::abs(whole.LCeq-split.LCeq)<0.01f);
 }
 
-//==============================================================================
 // Test 4: LAeq - LZeq sanity check (A-weighting should reduce, not amplify)
 //==============================================================================
 void test_a_weighting_reduces_broadband() {
@@ -162,7 +145,7 @@ void test_a_weighting_reduces_broadband() {
     // Note: for this low-pass test signal, LAeq may actually be HIGHER than LZeq
     // due to the bandpass peaks — relax to: LAeq - LZeq < 5 dB
     float diff = m.LAeq - m.LZeq;
-    if (diff > 5.0f) {
+    if (!std::isfinite(diff) || diff > 5.0f) {
         std::cerr << "\n  ✗ FAIL: LAeq=" << m.LAeq << " dB, LZeq=" << m.LZeq
                   << " dB, diff=" << diff << " dB (A-weighting shouldn't amplify > 5 dB)\n";
         assert(false);
@@ -192,7 +175,7 @@ void test_dose_frac_at_1khz_1s() {
     // NIOSH 90 dB × 1s dose_frac = (1/3600) / 8 × 2^(5/3)
     float expected = (1.0f / 3600.0f / 8.0f) * std::pow(2.0f, (90.0f - 85.0f) / 3.0f);
     float err_pct = std::abs(m.dose_frac_niosh - expected) / expected * 100.0f;
-    if (err_pct > 5.0f) {
+    if (!std::isfinite(err_pct) || err_pct > 5.0f) {
         std::cerr << "\n  ✗ FAIL: dose_frac_niosh=" << m.dose_frac_niosh
                   << ", expected=" << expected << ", err=" << err_pct << "%\n";
         assert(false);
@@ -209,7 +192,7 @@ int main() {
 
     test_a_weighting_1khz_is_zero_db();
     test_a_weighting_100hz_attenuation();
-    test_laeq_consistency_across_sample_rates();
+    test_block_invariance();
     test_a_weighting_reduces_broadband();
     test_dose_frac_at_1khz_1s();
 

@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
-project(noise_info_toolkit_gcc VERSION 3.1.0 LANGUAGES CXX)
+project(noise_info_toolkit_gcc VERSION 4.0.0 LANGUAGES CXX)
+
+configure_file(include/noise_version.hpp.in generated/noise_version.hpp @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/noise_version.hpp" DESTINATION include)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +30,10 @@ set(CORE_SOURCES
 # Create library
 add_library(noise_toolkit STATIC ${CORE_SOURCES})
 
+target_include_directories(noise_toolkit PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>"
+    "$<INSTALL_INTERFACE:include>")
 target_link_libraries(noise_toolkit
     Threads::Threads
     ${CMAKE_DL_LIBS}
@@ -35,6 +42,16 @@ target_link_libraries(noise_toolkit
 # Tests
 if(BUILD_TESTS)
     enable_testing()
+    # Test assertions must also run in optimized builds.
+    if(MSVC)
+        add_compile_options(/UNDEBUG)
+    else()
+        add_compile_options(-UNDEBUG)
+    endif()
+    add_executable(test_streaming_metrics tests/test_streaming_metrics.cpp)
+    target_link_libraries(test_streaming_metrics noise_toolkit)
+    add_test(NAME streaming_metrics COMMAND test_streaming_metrics)
+
     
     # Noise processor unit tests
     add_executable(test_noise_processor tests/test_noise_processor.cpp)
@@ -94,10 +111,11 @@ if(BUILD_EXAMPLES)
 endif()
 
 # Install
+install(FILES LICENSE NOTICE DESTINATION share/doc/noise_toolkit)
 install(TARGETS noise_toolkit
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
     RUNTIME DESTINATION bin
 )
 
-install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY include/ DESTINATION include FILES_MATCHING PATTERN "*.hpp")
