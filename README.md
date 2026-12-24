@@ -1,5 +1,7 @@
 # noise_info_toolkit_gcc
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 C++17 噪声计算库，面向 **48 kHz** 连续输入，与 [Python 应用](https://github.com/LewisBase/noise_info_toolkit) 配套。
 
 ## v4.0.0 候选版
@@ -407,7 +409,7 @@ noise_info_toolkit_gcc/
 
 ## 许可证
 
-待定 / 请参考原 Python 项目许可证
+Copyright 2026 LewisBase。项目代码采用 [Apache License 2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。随包分发的第三方组件遵循各自的许可证。
 
 ## 变更记录
 

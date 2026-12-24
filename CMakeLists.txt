@@ -111,6 +111,7 @@ if(BUILD_EXAMPLES)
 endif()
 
 # Install
+install(FILES LICENSE NOTICE DESTINATION share/doc/noise_toolkit)
 install(TARGETS noise_toolkit
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib

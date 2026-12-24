@@ -51,6 +51,8 @@ jobs:
             -DCMAKE_CXX_FLAGS="-DNOISE_EMBEDDED_BUILD -fno-exceptions -fstack-usage"
           cmake --build embedded --parallel 2
           cmake --install build --prefix sdk
+          cmp LICENSE sdk/share/doc/noise_toolkit/LICENSE
+          cmp NOTICE sdk/share/doc/noise_toolkit/NOTICE
           c++ -std=c++17 -Isdk/include tests/sdk_smoke.cpp sdk/lib/libnoise_toolkit.a -pthread -o smoke
           ./smoke "${{ needs.version.outputs.version }}"
           c++ --version > sdk/COMPILER.txt
@@ -85,10 +87,12 @@ jobs:
           cp -r examples README.md sdk/
           git archive --format=tar.gz --prefix="noise_info_toolkit_gcc-$VERSION/" --output="assets/noise_info_toolkit_gcc-$VERSION-source.tar.gz" HEAD
           tar -czf "assets/noise_toolkit-$VERSION-linux-x86_64-gcc.tar.gz" sdk/
-          cp RELEASE_NOTES.md RELEASING.md assets/
+          cp LICENSE NOTICE RELEASE_NOTES.md RELEASING.md assets/
           cd assets
           printf 'commit=%s\nversion=%s\ntests=Debug, Release, 600s host stream, SDK link\n' "$GITHUB_SHA" "$VERSION" > BUILD.txt
           sha256sum ./* > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ env.VERSION }}
