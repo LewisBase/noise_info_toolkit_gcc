@@ -105,7 +105,7 @@ struct SecondMetrics {
     float LAeq{0.0f};           // A-weighted equivalent SPL (时间平均)
     float LCeq{0.0f};           // C-weighted equivalent SPL (时间平均)
     float LZeq{0.0f};           // Z-weighted (unweighted) equivalent SPL (时间平均)
-    float LAFmax{0.0f};         // [deprecate: 由 LAF 替代, 保留兼容旧消费者]
+    float LAFmax{0.0f};         // A 加权 Fast 时间计权在区间内的最大值
     float LASmax{0.0f};         // A 加权 + Slow 时间计权最大值 [v3.3.2 added]
     float LCSmax{0.0f};         // C 加权 + Slow 时间计权最大值 [v3.3.3 added]
     float LAF{0.0f};            // A-weighted Fast time-weighted SPL (τ=125ms) [v3.3.2 added]
@@ -211,7 +211,7 @@ struct MinuteMetrics {
     float LZeq{0.0f};
 
     //=== Peak Levels (6) — v3.3.3 LCSmax added ===
-    float LAFmax{0.0f};         // [deprecate: 由 LAF 替代, 保留兼容旧消费者]
+    float LAFmax{0.0f};         // A 加权 Fast 时间计权在区间内的最大值
     float LASmax{0.0f};         // [v3.3.2 added] A 加权 + Slow 时间计权最大值
     float LCSmax{0.0f};         // [v3.3.3 added] C 加权 + Slow 时间计权最大值
     float LZPeak{0.0f};        // Z-weighted peak (max across seconds in minute)

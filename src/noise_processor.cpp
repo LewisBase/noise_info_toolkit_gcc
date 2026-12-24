@@ -18,12 +18,6 @@ namespace noise_toolkit {
 
 namespace {
 
-constexpr float BAND_FACTOR = std::pow(2.0f, 1.0f / 6.0f);
-
-constexpr std::array<float, 9> BAND_CENTER_FREQS = {
-    63.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f
-};
-
 inline float db_to_power(float db) {
     if (db <= -100.0f) return 0.0f;
     return std::pow(10.0f, db / 10.0f);
@@ -40,167 +34,75 @@ NoiseProcessor::NoiseProcessor(int sample_rate, float reference_pressure)
     : sample_rate_(sample_rate),
       reference_pressure_(reference_pressure) {
 
-    // Initialize A/C weighting filter chains
-    // === v3.2 Bug B fix: use pre-computed table for 7 supported sample rates
-    // (8k/16k/22.05k/32k/44.1k/48k/96k); unknown rates fall back to a/c_weighting_design()
-    // === v3.2.1 Bug fix: 1kHz normalization is now a SEPARATE FACTOR (entry->a_gain / c_gain)
-    // applied AFTER the biquad chain, not baked into sos[0].b (which distorted high-f response).
     const auto* entry = find_weighting_entry(sample_rate_);
-    if (entry != nullptr) {
-        // v3.3.0: initialize unused sections to pass-through (b0=1, all else 0)
-        // Required because matched-z A is 4 sections, C is 3; bilinear A is 3, C is 2.
-        // Shorter chains need the remaining sections to be identity (pass input to output).
-        for (size_t i = 0; i < A_WEIGHTING_SECTIONS; ++i) {
-            a_weight_chain_.sections[i] = BiquadCoefficients{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        }
-        for (size_t i = 0; i < C_WEIGHTING_SECTIONS; ++i) {
-            c_weight_chain_.sections[i] = BiquadCoefficients{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        }
-        // Table hit: install pre-computed coefficients (zero runtime cost)
-        for (int i = 0; i < entry->a_count && i < static_cast<int>(A_WEIGHTING_SECTIONS); ++i) {
-            a_weight_chain_.sections[i].b0 = entry->a[i].b0;
-            a_weight_chain_.sections[i].b1 = entry->a[i].b1;
-            a_weight_chain_.sections[i].b2 = entry->a[i].b2;
-            a_weight_chain_.sections[i].a0 = 1.0f;
-            a_weight_chain_.sections[i].a1 = entry->a[i].a1;
-            a_weight_chain_.sections[i].a2 = entry->a[i].a2;
-        }
-        for (int i = 0; i < entry->c_count && i < static_cast<int>(C_WEIGHTING_SECTIONS); ++i) {
-            c_weight_chain_.sections[i].b0 = entry->c[i].b0;
-            c_weight_chain_.sections[i].b1 = entry->c[i].b1;
-            c_weight_chain_.sections[i].b2 = entry->c[i].b2;
-            c_weight_chain_.sections[i].a0 = 1.0f;
-            c_weight_chain_.sections[i].a1 = entry->c[i].a1;
-            c_weight_chain_.sections[i].a2 = entry->c[i].a2;
-        }
-        // v3.2.1: store 1kHz gain factor separately (applied post-filter)
-        a_weight_gain_ = entry->a_gain;
-        c_weight_gain_ = entry->c_gain;
-    } else {
-        // Fallback: runtime design (方案 A，pre-warp 修正回退)
-        // v3.2.1: dynamic path also uses gain factor separation
-        // v3.3.0: pass-through for unused sections
-        for (size_t i = 0; i < A_WEIGHTING_SECTIONS; ++i) {
-            a_weight_chain_.sections[i] = BiquadCoefficients{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        }
-        for (size_t i = 0; i < C_WEIGHTING_SECTIONS; ++i) {
-            c_weight_chain_.sections[i] = BiquadCoefficients{1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        }
-        float gain_a = 1.0f, gain_c = 1.0f;
-        auto sos_a = filter_design::a_weighting_design(static_cast<float>(sample_rate_), &gain_a);
-        for (size_t i = 0; i < A_WEIGHTING_SECTIONS && i < sos_a.size(); ++i) {
-            a_weight_chain_.sections[i] = sos_a[i];
-        }
-        auto sos_c = filter_design::c_weighting_design(static_cast<float>(sample_rate_), &gain_c);
-        for (size_t i = 0; i < C_WEIGHTING_SECTIONS && i < sos_c.size(); ++i) {
-            c_weight_chain_.sections[i] = sos_c[i];
-        }
-        a_weight_gain_ = gain_a;
-        c_weight_gain_ = gain_c;
+    if (!entry) return;  // Unsupported configuration. No fallback to an unverified filter.
+    static_assert(WEIGHTING_TABLE[0].a_count == A_WEIGHTING_SECTIONS);
+    static_assert(WEIGHTING_TABLE[0].c_count == C_WEIGHTING_SECTIONS);
+    for (int i = 0; i < entry->a_count && i < static_cast<int>(A_WEIGHTING_SECTIONS); ++i) {
+        a_weight_chain_.sections[i].b0 = entry->a[i].b0;
+        a_weight_chain_.sections[i].b1 = entry->a[i].b1;
+        a_weight_chain_.sections[i].b2 = entry->a[i].b2;
+        a_weight_chain_.sections[i].a0 = 1.0f;
+        a_weight_chain_.sections[i].a1 = entry->a[i].a1;
+        a_weight_chain_.sections[i].a2 = entry->a[i].a2;
     }
-    a_weight_chain_.reset();
-    c_weight_chain_.reset();
-
-    // Initialize 9 bandpass filters from pre-computed coefficients (48kHz)
-    // or compute at runtime for other sample rates
-    if (sample_rate_ == 48000) {
-        for (int i = 0; i < 9; ++i) {
-            const auto& c = BANDPASS_COEFFS_48K[i];
-            band_filters_[i] = BiquadFilter(c.b0, c.b1, c.b2, 1.0f, c.a1, c.a2);
-        }
-    } else {
-        for (int i = 0; i < 9; ++i) {
-            float fc = BAND_CENTER_FREQS[i];
-            float fc_low = fc / BAND_FACTOR;
-            float fc_high = fc * BAND_FACTOR;
-            auto coef = filter_design::bandpass(fc_low, fc_high,
-                                                 static_cast<float>(sample_rate_), 2);
-            if (coef.b.size() >= 3 && coef.a.size() >= 3) {
-                band_filters_[i] = BiquadFilter(coef.b[0], coef.b[1], coef.b[2],
-                                                 coef.a[0], coef.a[1], coef.a[2]);
-            }
-        }
+    for (int i = 0; i < entry->c_count && i < static_cast<int>(C_WEIGHTING_SECTIONS); ++i) {
+        c_weight_chain_.sections[i].b0 = entry->c[i].b0;
+        c_weight_chain_.sections[i].b1 = entry->c[i].b1;
+        c_weight_chain_.sections[i].b2 = entry->c[i].b2;
+        c_weight_chain_.sections[i].a0 = 1.0f;
+        c_weight_chain_.sections[i].a1 = entry->c[i].a1;
+        c_weight_chain_.sections[i].a2 = entry->c[i].a2;
     }
+    // v3.2.1: store 1kHz gain factor separately (applied post-filter)
+    a_weight_gain_ = entry->a_gain;
+    c_weight_gain_ = entry->c_gain;
+    for (size_t i = 0; i < 9; ++i) {
+        const auto& c = BANDPASS_COEFFS_48K[i];
+        band_filters_[i] = BiquadFilter(c.b0, c.b1, c.b2, 1.0f, c.a1, c.a2);
+    }
+    reset();
 }
 
 SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
                                                 const float* buffer_end,
                                                 float duration_s) noexcept {
-    size_t n = buffer_end - buffer_start;
-    size_t expected_n = static_cast<size_t>(sample_rate_ * duration_s);
-
-    if (n != expected_n || n == 0) {
-        return SecondMetrics{};
-    }
+    if (!supported() || !buffer_start || !buffer_end || buffer_end <= buffer_start ||
+        !(duration_s > 0.0f) || !std::isfinite(duration_s)) return {};
+    const auto n = static_cast<size_t>(buffer_end - buffer_start);
+    // Keep the original floor(fs*duration) contract for fractional cycles.
+    // Also accept a duration reconstructed from the integer sample count.
+    const float exact = sample_rate_ * duration_s;
+    if (n > INT32_MAX || (std::floor(exact) != static_cast<float>(n) &&
+                          duration_s != static_cast<float>(n) / sample_rate_))
+        return {};
+    // Reject a corrupt block before advancing any persistent filter.
+    for (size_t i = 0; i < n; ++i)
+        if (!std::isfinite(buffer_start[i])) return {};
 
     SecondMetrics m;
     m.duration_s = duration_s;
     m.n_samples = static_cast<int32_t>(n);
 
     // ---------------------------------------------------------------
-    // Phase 1: Copy input to scratch buffers for A/C weighting
-    // Stack-allocated VLAs sized to actual sample count (zero heap alloc).
-    // For n ≤ 48000 this fits easily on most stacks (e.g. 8000 samples =
-    // ~64 KiB for a typical 10 ms @ 48 kHz block — well within limits).
-    // ---------------------------------------------------------------
-    float a_buf[n];
-    float c_buf[n];
-
-    // Copy input to scratch buffers
-    for (size_t i = 0; i < n; ++i) {
-        a_buf[i] = buffer_start[i];
-        c_buf[i] = buffer_start[i];
-    }
-
-    // ---------------------------------------------------------------
-    // Phase 2: A/C weighting — streaming in-place (zero heap alloc)
-    // ---------------------------------------------------------------
-    // v3.3.2: 滤波器状态跨 process_segment() 调用持续保留（不重置）。
-    // 原因：A 计权段 2（20.6 Hz 双极点）时间常数 tau = 1/((1-|p|)*fs) ≈ 7.7 ms，
-    // 约 50 ms 才能收敛到稳态。若每 10 ms 段都重置状态，滤波器永远来不及收敛，
-    // 导致 20/25 Hz 低频 LAeq 虚高（PE-04 频段偏差可达数十 dB）。
-    // 商用 Class 1 声级计的滤波器状态也是连续运行的（开机后不重置）。
-    // 若需要重新开始一段独立测量，显式调用 NoiseProcessor::reset()。
-    //
-    // v3.2.1: apply 1kHz gain factor AFTER the biquad chain (separate from b/a coefficients)
-    for (size_t i = 0; i < n; ++i) {
-        a_buf[i] = a_weight_chain_.process(a_buf[i]) * a_weight_gain_;
-        c_buf[i] = c_weight_chain_.process(c_buf[i]) * c_weight_gain_;
-    }
-
-    // ---------------------------------------------------------------
-    // Phase 2.5 (v3.3.2): Exponential time weighting state update (IEC 61672-1 §7)
-    // Alpha constants for Fast (τ=125ms) and Slow (τ=1s) per IEC 61672-1 §7.4
-    // α = exp(−1 / (τ · fs)), with τ in seconds and fs = sample_rate_
-    // ---------------------------------------------------------------
-    // α = exp(−1 / (τ · fs))，τ 单位秒，fs = sample_rate_
+    // Power states persist across calls. Only the per-block maxima restart.
     const float alpha_F = std::exp(-1.0f / (0.125f * static_cast<float>(sample_rate_)));  // Fast τ=125ms
     const float alpha_S = std::exp(-1.0f / (1.0f   * static_cast<float>(sample_rate_)));  // Slow τ=1s
     const float one_minus_alpha_F = 1.0f - alpha_F;
     const float one_minus_alpha_S = 1.0f - alpha_S;
 
-    // Update exponential time weighting state in the biquad output loop above.
-    // (For efficiency, the actual state update is folded into the main loop below
-    //  to avoid a second pass over the n samples.)
-
-    // ---------------------------------------------------------------
-    // Phase 3: Compute all metrics in a single pass (zero heap alloc)
-    // ---------------------------------------------------------------
-    // v3.3.1: Accumulate weighted moments (s1-s4) for ALL three weightings
-    // in the main loop, then compute kurtosis from moments.  This eliminates
-    // dependency on the VLA buffers for kurtosis (a_buf/c_buf may be
-    // corrupted by stack issues on memory-constrained embedded platforms).
-    // v3.3.2: Also update exponential time weighting state (LAF/LAS) inline.
+    // One pass for weighting, moments, peaks and exponential time weighting.
     float sum_x = 0.0f, sum_x2 = 0.0f, sum_x3 = 0.0f, sum_x4 = 0.0f;
     float sum_a1 = 0.0f, sum_a2 = 0.0f, sum_a3 = 0.0f, sum_a4 = 0.0f;
     float sum_c1 = 0.0f, sum_c2 = 0.0f, sum_c3 = 0.0f, sum_c4 = 0.0f;
     float sum_a_sq = 0.0f, sum_c_sq = 0.0f, sum_z_sq = 0.0f;
+    float max_fa = 0.0f, max_sa = 0.0f, max_sc = 0.0f;
     float peak_z = 0.0f, peak_c = 0.0f, peak_a = 0.0f;   // v3.3.0: track A-weighted peak
 
     for (size_t i = 0; i < n; ++i) {
         float z = buffer_start[i];
-        float a = a_buf[i];
-        float c = c_buf[i];
+        float a = a_weight_chain_.process(z) * a_weight_gain_;
+        float c = c_weight_chain_.process(z) * c_weight_gain_;
 
         // Raw moments (Z signal)
         float z2 = z * z;
@@ -238,6 +140,10 @@ SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
         laf_sq_c_ = alpha_F * laf_sq_c_ + one_minus_alpha_F * c2;
         las_sq_c_ = alpha_S * las_sq_c_ + one_minus_alpha_S * c2;
 
+        max_fa = std::max(max_fa, laf_sq_a_);
+        max_sa = std::max(max_sa, las_sq_a_);
+        max_sc = std::max(max_sc, las_sq_c_);
+
         // Peak tracking (v3.3.0: +peak_a for A-weighted peak level)
         float abs_z = std::abs(z);
         float abs_c = std::abs(c);
@@ -254,9 +160,6 @@ SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
     m.sum_x4 = sum_x4;
 
     // Kurtosis from raw moments (all three weightings)
-    // v3.3.1: Use calculate_kurtosis_from_moments for ALL weightings.
-    // This method uses pre-accumulated moments (s1-s4) which are
-    // reliable scalars, NOT dependent on VLA buffer integrity.
     m.beta_kurtosis = calculate_kurtosis_from_moments(m.n_samples, sum_x, sum_x2, sum_x3, sum_x4);
     m.kurtosis_total = m.beta_kurtosis;  // Z-weighted kurtosis (same as beta)
     m.kurtosis_a_weighted = calculate_kurtosis_from_moments(m.n_samples, sum_a1, sum_a2, sum_a3, sum_a4);
@@ -297,11 +200,10 @@ SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
     m.LCF  = state_to_db(laf_sq_c_);   // C-weighted Fast (τ=125ms)
     m.LCS  = state_to_db(las_sq_c_);   // C-weighted Slow (τ=1s)
 
-    // LAFmax approximation (Leq + 3 dB as in original) — v3.3.2 保留兼容旧消费者
-    m.LAFmax = m.LAeq + 3.0f;
-    // LASmax / LCSmax = 各自的 Slow 时间计权值（Slow 已起平滑最大作用）
-    m.LASmax = m.LAS;
-    m.LCSmax = m.LCS;
+    // Track maxima within this block while keeping the weighting states continuous.
+    m.LAFmax = state_to_db(max_fa);
+    m.LASmax = state_to_db(max_sa);
+    m.LCSmax = state_to_db(max_sc);
 
     // Dose calculations
     if (m.LAeq > 0) {
@@ -327,51 +229,8 @@ SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
     // ---------------------------------------------------------------
     FreqBandMoments band_moments[9] = {};
 
-    // === v3.2 Bug A fix (SPL-level peak gain correction) ===
-    // The 2nd-order bandpass biquad has peak gain |H(fc)| ∝ fc², causing
-    // low-frequency bands to report SPL ~25 dB lower than high-frequency
-    // bands when fed a signal at their center frequency. We apply a
-    // per-band correction factor to the RMS so the reported SPL is
-    // physically correct. The correction is pre-computed for 48 kHz
-    // and computed on-the-fly for other sample rates.
-    float band_corrections[9] = {};
-    {
-        const float fs = static_cast<float>(sample_rate_);
-        const float BAND_FACTOR = 1.12246204830937f;  // 2^(1/6)
-        for (int b = 0; b < 9; ++b) {
-            float fc = BAND_CENTER_FREQS[b];
-            // For 48 kHz, use the pre-computed correction
-            if (sample_rate_ == 48000) {
-                band_corrections[b] = BANDPASS_COEFFS_48K[b].peak_gain_correction;
-            } else {
-                // Compute |H(fc)| for the dynamically-designed biquad
-                float b0 = band_filters_[b].b0();
-                float b1 = band_filters_[b].b1();
-                float b2 = band_filters_[b].b2();
-                float a0 = band_filters_[b].a0();
-                float a1 = band_filters_[b].a1();
-                float a2 = band_filters_[b].a2();
-                double w0 = 2.0 * noise_const::PI_F * fc / fs;
-                double cos_w = std::cos(w0);
-                double sin_w = std::sin(w0);
-                // H(z=e^jω) numerator/denominator
-                double num_re = b0 + b1 * cos_w + b2 * std::cos(2.0 * w0);
-                double num_im = -b1 * sin_w - b2 * std::sin(2.0 * w0);
-                double den_re = a0 + a1 * cos_w + a2 * std::cos(2.0 * w0);
-                double den_im = -a1 * sin_w - a2 * std::sin(2.0 * w0);
-                double num_mag = std::sqrt(num_re * num_re + num_im * num_im);
-                double den_mag = std::sqrt(den_re * den_re + den_im * den_im);
-                double peak_gain = (den_mag > 1e-30) ? (num_mag / den_mag) : 1.0;
-                band_corrections[b] = (peak_gain > 1e-30)
-                    ? static_cast<float>(1.0 / peak_gain) : 1.0f;
-            }
-        }
-    }
-
     for (int b = 0; b < 9; ++b) {
-        // Reset band filter for each segment (matches original behavior)
-        band_filters_[b].reset();
-
+        // Reset only at a stream boundary via NoiseProcessor::reset().
         float sum_sq_band = 0.0f;
         band_moments[b].n = static_cast<int32_t>(n);
 
@@ -389,7 +248,7 @@ SecondMetrics NoiseProcessor::process_segment(const float* buffer_start,
         float band_rms = std::sqrt(sum_sq_band / n);
         // Apply v3.2 Bug A peak-gain correction (multiply RMS by correction
         // factor before converting to dB; equivalent to adding 20·log10(corr) to SPL)
-        float corrected_rms = band_rms * band_corrections[b];
+        float corrected_rms = band_rms * BANDPASS_COEFFS_48K[b].peak_gain_correction;
         float spl = (corrected_rms > 0) ? (20.0f * std::log10(corrected_rms / reference_pressure_)) : -INFINITY;
 
         switch (b) {
@@ -421,7 +280,9 @@ MinuteMetrics NoiseProcessor::aggregate_metrics(const SecondMetrics* second_metr
 
     result.timestamp = second_metrics[0].timestamp;
     result.duration_s = 0.0f;
-    result.valid_seconds = count;
+    // The historic field counts valid input blocks, including subsecond ones.
+    result.valid_seconds = 0;
+    (void)unit_duration_s;  // kept for source compatibility, use actual durations
 
     float sum_power_laeq = 0.0f, sum_power_lceq = 0.0f, sum_power_lzeq = 0.0f;
     result.LAFmax = -INFINITY;
@@ -441,11 +302,15 @@ MinuteMetrics NoiseProcessor::aggregate_metrics(const SecondMetrics* second_metr
     for (int i = 0; i < count; ++i) {
         const SecondMetrics& m = second_metrics[i];
 
+        if (m.n_samples <= 0 || !(m.duration_s > 0) || !std::isfinite(m.duration_s))
+            continue;
+        if (!result.valid_seconds) result.timestamp = m.timestamp;
+        ++result.valid_seconds;
         result.duration_s += m.duration_s;
 
-        sum_power_laeq += db_to_power(m.LAeq);
-        sum_power_lceq += db_to_power(m.LCeq);
-        sum_power_lzeq += db_to_power(m.LZeq);
+        sum_power_laeq += m.duration_s * db_to_power(m.LAeq);
+        sum_power_lceq += m.duration_s * db_to_power(m.LCeq);
+        sum_power_lzeq += m.duration_s * db_to_power(m.LZeq);
 
         result.LAFmax = std::max(result.LAFmax, m.LAFmax);
         result.LASmax = std::max(result.LASmax, m.LASmax);   // v3.3.2
@@ -489,31 +354,31 @@ MinuteMetrics NoiseProcessor::aggregate_metrics(const SecondMetrics* second_metr
             }
         }
 
-        band_power[0] += db_to_power(m.freq_63hz_spl);
-        band_power[1] += db_to_power(m.freq_125hz_spl);
-        band_power[2] += db_to_power(m.freq_250hz_spl);
-        band_power[3] += db_to_power(m.freq_500hz_spl);
-        band_power[4] += db_to_power(m.freq_1khz_spl);
-        band_power[5] += db_to_power(m.freq_2khz_spl);
-        band_power[6] += db_to_power(m.freq_4khz_spl);
-        band_power[7] += db_to_power(m.freq_8khz_spl);
-        band_power[8] += db_to_power(m.freq_16khz_spl);
+        band_power[0] += m.duration_s * db_to_power(m.freq_63hz_spl);
+        band_power[1] += m.duration_s * db_to_power(m.freq_125hz_spl);
+        band_power[2] += m.duration_s * db_to_power(m.freq_250hz_spl);
+        band_power[3] += m.duration_s * db_to_power(m.freq_500hz_spl);
+        band_power[4] += m.duration_s * db_to_power(m.freq_1khz_spl);
+        band_power[5] += m.duration_s * db_to_power(m.freq_2khz_spl);
+        band_power[6] += m.duration_s * db_to_power(m.freq_4khz_spl);
+        band_power[7] += m.duration_s * db_to_power(m.freq_8khz_spl);
+        band_power[8] += m.duration_s * db_to_power(m.freq_16khz_spl);
     }
 
-    float count_f = static_cast<float>(count);
-    result.LAeq = power_to_db(sum_power_laeq / count_f);
-    result.LCeq = power_to_db(sum_power_lceq / count_f);
-    result.LZeq = power_to_db(sum_power_lzeq / count_f);
+    if (!result.valid_seconds) return result;
+    result.LAeq = power_to_db(sum_power_laeq / result.duration_s);
+    result.LCeq = power_to_db(sum_power_lceq / result.duration_s);
+    result.LZeq = power_to_db(sum_power_lzeq / result.duration_s);
 
-    result.freq_63hz_spl  = power_to_db(band_power[0] / count_f);
-    result.freq_125hz_spl = power_to_db(band_power[1] / count_f);
-    result.freq_250hz_spl = power_to_db(band_power[2] / count_f);
-    result.freq_500hz_spl = power_to_db(band_power[3] / count_f);
-    result.freq_1khz_spl  = power_to_db(band_power[4] / count_f);
-    result.freq_2khz_spl  = power_to_db(band_power[5] / count_f);
-    result.freq_4khz_spl  = power_to_db(band_power[6] / count_f);
-    result.freq_8khz_spl  = power_to_db(band_power[7] / count_f);
-    result.freq_16khz_spl = power_to_db(band_power[8] / count_f);
+    result.freq_63hz_spl  = power_to_db(band_power[0] / result.duration_s);
+    result.freq_125hz_spl = power_to_db(band_power[1] / result.duration_s);
+    result.freq_250hz_spl = power_to_db(band_power[2] / result.duration_s);
+    result.freq_500hz_spl = power_to_db(band_power[3] / result.duration_s);
+    result.freq_1khz_spl  = power_to_db(band_power[4] / result.duration_s);
+    result.freq_2khz_spl  = power_to_db(band_power[5] / result.duration_s);
+    result.freq_4khz_spl  = power_to_db(band_power[6] / result.duration_s);
+    result.freq_8khz_spl  = power_to_db(band_power[7] / result.duration_s);
+    result.freq_16khz_spl = power_to_db(band_power[8] / result.duration_s);
 
     result.n_samples = static_cast<int32_t>(total_n);
     result.sum_x = total_s1;

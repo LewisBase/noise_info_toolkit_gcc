@@ -117,6 +117,7 @@ int main() {
         float f = TEST_FREQS[i];
         float laeq = measure_laeq(f);
         float lceq = measure_lceq(f);
+        if (!std::isfinite(laeq) || !std::isfinite(lceq)) return 1;
         // A-weighting: input is 94 dB SPL; A-weighting adds A_REF_DB[i] attenuation
         // So LAeq should be 94.0 + A_REF_DB[i] (e.g., 1 kHz → 94 + 0 = 94 dB)
         // Actually 94 dB is the SPL of the unweighted input. After A-weighting,

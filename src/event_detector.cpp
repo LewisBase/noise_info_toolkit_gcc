@@ -154,6 +154,7 @@ void EventDetector::reset() noexcept {
 }
 
 EventResult EventDetector::check_metrics(const float* start, const float* end) noexcept {
+    if (config_.sample_rate != 48000 || !start || !end) return {};
     const std::ptrdiff_t n = end - start;
     if (n <= 0) {
         return EventResult{};

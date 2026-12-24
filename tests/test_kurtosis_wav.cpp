@@ -85,15 +85,17 @@ std::vector<float> read_wav_int32_as_float(const char* path, int* out_sr) {
 }
 
 int main(int argc, char** argv) {
-    const char* path = (argc > 1) ? argv[1]
-        : "../results/SES00003_260702/00-04-59.WAV";
-
-    std::cout << "=== Kurtosis Bug Reproduction Test ===\n";
-    std::cout << "File: " << path << "\n";
-
-    int sr;
-    auto samples = read_wav_int32_as_float(path, &sr);
-    if (samples.empty()) return 1;
+    int sr = 48000;
+    std::vector<float> samples;
+    if (argc > 1) {
+        samples = read_wav_int32_as_float(argv[1], &sr);
+        if (sr != 48000 || samples.size() < static_cast<size_t>(sr)) return 1;
+    } else {
+        // Deterministic 1 kHz numerical fixture. A supplied WAV remains optional.
+        samples.resize(3 * sr);
+        for (size_t i = 0; i < samples.size(); ++i)
+            samples[i] = static_cast<float>(std::sin(2.0 * std::acos(-1.0) * i / 48.0));
+    }
 
     NoiseProcessor proc(sr);
     size_t n_per_sec = sr;  // 48000 samples = 1 second
@@ -121,6 +123,8 @@ int main(int argc, char** argv) {
                m.kurtosis_c_weighted,
                m.LAeq, m.LCeq, m.LZeq);
 
+        if (argc == 1 && (!(std::abs(m.kurtosis_a_weighted-1.5f)<0.02f)
+                    || !(std::abs(m.kurtosis_c_weighted-1.5f)<0.02f))) return 1;
         if (suspicious_a || suspicious_c) {
             printf(" ⚠️");
             if (suspicious_a) bug_found_a = true;

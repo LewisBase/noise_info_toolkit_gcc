@@ -1,0 +1,116 @@
+name: Noise SDK
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        run: |
+          set -euo pipefail
+          version=$(python3 tools/release_version.py)
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.mode }}
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure --no-tests=error
+      - if: matrix.mode == 'Release'
+        run: |
+          ./build/test_streaming_metrics --long
+          cmake -S . -B embedded -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-DNOISE_EMBEDDED_BUILD -fno-exceptions -fstack-usage"
+          cmake --build embedded --parallel 2
+          cmake --install build --prefix sdk
+          c++ -std=c++17 -Isdk/include tests/sdk_smoke.cpp sdk/lib/libnoise_toolkit.a -pthread -o smoke
+          ./smoke "${{ needs.version.outputs.version }}"
+          c++ --version > sdk/COMPILER.txt
+      - uses: actions/upload-artifact@v4
+        if: matrix.mode == 'Release'
+        with:
+          name: linux-sdk
+          path: sdk/
+          if-no-files-found: error
+
+  package:
+    needs: [version, test]
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'release/'))
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-sdk
+          path: sdk
+      - name: Package tested library, headers, examples and source
+        run: |
+          mkdir assets
+          cp -r examples README.md sdk/
+          git archive --format=tar.gz --prefix="noise_info_toolkit_gcc-$VERSION/" --output="assets/noise_info_toolkit_gcc-$VERSION-source.tar.gz" HEAD
+          tar -czf "assets/noise_toolkit-$VERSION-linux-x86_64-gcc.tar.gz" sdk/
+          cp RELEASE_NOTES.md RELEASING.md assets/
+          cd assets
+          printf 'commit=%s\nversion=%s\ntests=Debug, Release, 600s host stream, SDK link\n' "$GITHUB_SHA" "$VERSION" > BUILD.txt
+          sha256sum ./* > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.VERSION }}
+          path: assets/
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: assets
+      - name: Verify assets and create a private release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd assets
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "$GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
